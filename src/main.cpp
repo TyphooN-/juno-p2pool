@@ -12,11 +12,96 @@
 #include <csignal>
 #include <atomic>
 #include <thread>
+#include <nlohmann/json.hpp>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <unistd.h>
+#include <cstring>
 
 using namespace p2pool;
+using json = nlohmann::json;
 
 // Global shutdown flag
 static std::atomic<bool> g_shutdown{false};
+
+// Simple HTTP server for stats
+void run_http_server(int port) {
+    int server_fd, new_socket;
+    struct sockaddr_in address;
+    int opt = 1;
+    int addrlen = sizeof(address);
+
+    // Create socket file descriptor
+    if ((server_fd = socket(AF_INET, SOCK_STREAM, 0)) == 0) {
+        LOG_ERROR("HTTP server: socket failed");
+        return;
+    }
+
+    // Forcefully attach socket to the port
+    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR | SO_REUSEPORT, &opt, sizeof(opt))) {
+        LOG_ERROR("HTTP server: setsockopt failed");
+        return;
+    }
+
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = INADDR_ANY;
+    address.sin_port = htons(port);
+
+    if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
+        LOG_ERROR("HTTP server: bind failed");
+        return;
+    }
+
+    if (listen(server_fd, 3) < 0) {
+        LOG_ERROR("HTTP server: listen failed");
+        return;
+    }
+
+    LOG_INFO("HTTP server listening on port " + std::to_string(port));
+
+    // Set non-blocking to check g_shutdown
+    struct timeval tv;
+    tv.tv_sec = 1;
+    tv.tv_usec = 0;
+    setsockopt(server_fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof tv);
+
+    while (!g_shutdown) {
+        if ((new_socket = accept(server_fd, (struct sockaddr *)&address, (socklen_t*)&addrlen)) < 0) {
+            // Timeout or error, check shutdown and continue
+            continue;
+        }
+
+        char buffer[1024] = {0};
+        read(new_socket, buffer, 1024);
+
+        // Simple check for GET /stats
+        if (strstr(buffer, "GET /stats")) {
+            json response_json = {
+                {"connected", true},
+                {"connected_miners", 1}, // Placeholder
+                {"pool_hashrate", 0.0},  // Placeholder
+                {"total_shares", 0},     // Placeholder
+                {"network_difficulty", 0.0},
+                {"block_height", 0}
+            };
+            
+            std::string body = response_json.dump();
+            std::string response = "HTTP/1.1 200 OK\r\n"
+                                   "Content-Type: application/json\r\n"
+                                   "Content-Length: " + std::to_string(body.length()) + "\r\n"
+                                   "\r\n" + body;
+            
+            send(new_socket, response.c_str(), response.length(), 0);
+        } else {
+             std::string response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+             send(new_socket, response.c_str(), response.length(), 0);
+        }
+        
+        close(new_socket);
+    }
+    
+    close(server_fd);
+}
 
 // Signal handler
 void signal_handler(int signal) {
@@ -150,6 +235,10 @@ int main(int argc, char* argv[]) {
 
         // TODO: Initialize sidechain, stratum server, P2P network
         LOG_INFO("P2Pool initialization complete");
+
+        // Start HTTP server
+        std::thread http_thread(run_http_server, 37889);
+        http_thread.detach();
 
         // Main loop (placeholder)
         LOG_INFO("Mining started - Press Ctrl+C to stop");
