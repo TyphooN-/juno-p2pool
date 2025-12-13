@@ -258,8 +258,11 @@ void print_usage(const char* program_name) {
               << "\nOptions:\n"
               << "  --wallet <address>     Mining wallet address (required)\n"
               << "  --daemon <host:port>   Daemon RPC URL (default: 127.0.0.1:8232)\n"
+              << "  --host <host>          Daemon host (default: 127.0.0.1)\n"
+              << "  --rpc-port <port>      Daemon RPC port (default: 8232)\n"
               << "  --rpc-user <user>      RPC username (default: user)\n"
               << "  --rpc-password <pass>  RPC password (default: pass)\n"
+              << "  --rpc-login <user:pass> RPC credentials (user:password)\n"
               << "  --verbose              Enable debug logging\n"
               << "  --help                 Show this help\n"
               << std::endl;
@@ -294,11 +297,29 @@ bool parse_args(int argc, char* argv[], Options& opts) {
                 opts.daemon_host = daemon;
             }
         }
+        else if (arg == "--host" && i + 1 < argc) {
+            opts.daemon_host = argv[++i];
+        }
+        else if (arg == "--rpc-port" && i + 1 < argc) {
+            opts.daemon_port = std::stoi(argv[++i]);
+        }
         else if (arg == "--rpc-user" && i + 1 < argc) {
             opts.rpc_user = argv[++i];
         }
         else if (arg == "--rpc-password" && i + 1 < argc) {
             opts.rpc_password = argv[++i];
+        }
+        else if (arg == "--rpc-login" && i + 1 < argc) {
+            std::string login = argv[++i];
+            size_t colon_pos = login.find(':');
+            if (colon_pos != std::string::npos) {
+                opts.rpc_user = login.substr(0, colon_pos);
+                opts.rpc_password = login.substr(colon_pos + 1);
+            }
+        }
+        else if (arg == "--stratum" && i + 1 < argc) {
+            // Accept but ignore stratum argument for compatibility
+            ++i;
         }
         else if (arg == "--verbose" || arg == "-v") {
             opts.verbose = true;
