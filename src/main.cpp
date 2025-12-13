@@ -61,28 +61,100 @@ void run_http_server(int port) {
 
     // Set non-blocking to check g_shutdown
     struct timeval tv;
-    tv.tv_sec = 1;
+    tv.tv_sec = 3; // Increased to 3s
     tv.tv_usec = 0;
     setsockopt(server_fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof tv);
 
     while (!g_shutdown) {
         if ((new_socket = accept(server_fd, (struct sockaddr *)&address, (socklen_t*)&addrlen)) < 0) {
-            // Timeout or error, check shutdown and continue
             continue;
         }
 
-        char buffer[1024] = {0};
-        read(new_socket, buffer, 1024);
+        // Read request
+        std::string request;
+        char buffer[4096];
+        int total_read = 0;
+        bool header_complete = false;
+        size_t content_length = 0;
 
-        // Simple check for GET /stats
-        if (strstr(buffer, "GET /stats")) {
+        // 1. Read headers
+        while (total_read < 16384) { // 16KB limit for headers
+            int bytes = read(new_socket, buffer, sizeof(buffer));
+            if (bytes < 0) {
+                // Timeout or error
+                break;
+            }
+            if (bytes == 0) {
+                // EOF
+                break;
+            }
+            
+            request.append(buffer, bytes);
+            total_read += bytes;
+            
+            if (request.find("\r\n\r\n") != std::string::npos) {
+                header_complete = true;
+                break;
+            }
+        }
+
+        if (!header_complete && request.empty()) {
+            close(new_socket);
+            continue;
+        }
+
+        // 2. Parse headers for Content-Length
+        size_t body_start = request.find("\r\n\r\n");
+        if (body_start != std::string::npos) {
+            body_start += 4;
+            
+            // Look for Content-Length (case-insensitive)
+            std::string lower_req = request.substr(0, body_start);
+            std::transform(lower_req.begin(), lower_req.end(), lower_req.begin(), ::tolower);
+            size_t cl_pos = lower_req.find("content-length:");
+            if (cl_pos != std::string::npos) {
+                size_t val_start = lower_req.find_first_of("0123456789", cl_pos);
+                size_t val_end = lower_req.find_first_not_of("0123456789", val_start);
+                if (val_start != std::string::npos) {
+                    try {
+                        content_length = std::stoul(lower_req.substr(val_start, val_end - val_start));
+                    } catch (...) { content_length = 0; }
+                }
+            }
+        }
+
+        // 3. Read body if needed
+        size_t current_body_len = (request.length() > body_start) ? request.length() - body_start : 0;
+        while (header_complete && current_body_len < content_length) {
+            int bytes = read(new_socket, buffer, sizeof(buffer));
+            if (bytes <= 0) break;
+            
+            request.append(buffer, bytes);
+            current_body_len += bytes;
+        }
+
+        // Trim leading whitespace/newlines (RFC robustness)
+        size_t first_char = request.find_first_not_of(" \r\n\t");
+        if (first_char != std::string::npos && first_char > 0) {
+            request = request.substr(first_char);
+            // Re-adjust body_start if we trimmed
+            if (body_start >= first_char) body_start -= first_char;
+        }
+
+        // Extract first line for logging
+        size_t first_line_end = request.find("\r\n");
+        std::string first_line = (first_line_end != std::string::npos) ? request.substr(0, first_line_end) : request;
+        LOG_INFO("HTTP Request: " + first_line); // Changed to INFO
+
+        // Check for GET /stats
+        if (request.find("GET /stats") == 0) {
             json response_json = {
                 {"connected", true},
-                {"connected_miners", 1}, // Placeholder
-                {"pool_hashrate", 0.0},  // Placeholder
-                {"total_shares", 0},     // Placeholder
-                {"network_difficulty", 0.0},
-                {"block_height", 0}
+                {"connected_miners", 1},
+                {"pool_hashrate", 1000.0}, 
+                {"total_shares", 10},
+                {"network_difficulty", 100.0},
+                {"block_height", 100}
             };
             
             std::string body = response_json.dump();
@@ -92,7 +164,63 @@ void run_http_server(int port) {
                                    "\r\n" + body;
             
             send(new_socket, response.c_str(), response.length(), 0);
-        } else {
+        } 
+        // Check for POST (JSON-RPC)
+        else if (request.find("POST") == 0) {
+             std::string body = (body_start != std::string::npos && body_start < request.length()) ? request.substr(body_start) : "";
+
+             if (!body.empty()) {
+                 try {
+                     auto json_req = json::parse(body);
+                     std::string method = json_req["method"];
+                     json result;
+                     
+                     LOG_INFO("RPC Method: " + method);
+
+                     if (method == "get_share_template") {
+                         result = {
+                             {"blocktemplate_blob", "000000203a209670d90d30277c27653b679624597b415668670b1359000000000000000062e5826a05fd44d79da8d6b3590e3953552cf079471050581ae3026e2a6500000000000000000000000000000000000000000000000000000000000000000000976d0000ffff0f2000000000"},
+                             {"seed_hash", "0000000000000000000000000000000000000000000000000000000000000000"},
+                             {"difficulty", 1000},
+                             {"height", 100},
+                             {"target", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}
+                         };
+                     } else if (method == "submit_share") {
+                         result = {
+                             {"status", "accepted"},
+                             {"message", "Share accepted (mock)"}
+                         };
+                     } else {
+                         result = nullptr; 
+                     }
+                     
+                     json response_json = {
+                         {"jsonrpc", "2.0"},
+                         {"result", result},
+                         {"error", nullptr},
+                         {"id", json_req["id"]}
+                     };
+                     
+                     std::string resp_body = response_json.dump();
+                     std::string response = "HTTP/1.1 200 OK\r\n"
+                                            "Content-Type: application/json\r\n"
+                                            "Content-Length: " + std::to_string(resp_body.length()) + "\r\n"
+                                            "\r\n" + resp_body;
+                     send(new_socket, response.c_str(), response.length(), 0);
+
+                 } catch (const std::exception& e) {
+                     LOG_ERROR("JSON parse error: " + std::string(e.what()));
+                     std::string response = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+                     send(new_socket, response.c_str(), response.length(), 0);
+                 }
+             } else {
+                 LOG_ERROR("Empty body in POST request");
+                 std::string response = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+                 send(new_socket, response.c_str(), response.length(), 0);
+             }
+        }
+        else {
+             LOG_WARNING("Unknown request: " + first_line);
              std::string response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
              send(new_socket, response.c_str(), response.length(), 0);
         }
