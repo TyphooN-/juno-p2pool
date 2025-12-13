@@ -70,6 +70,8 @@ void run_http_server(int port) {
             continue;
         }
 
+        LOG_INFO("New connection accepted");
+
         // Read request
         std::string request;
         char buffer[4096];
@@ -145,6 +147,7 @@ void run_http_server(int port) {
         size_t first_line_end = request.find("\r\n");
         std::string first_line = (first_line_end != std::string::npos) ? request.substr(0, first_line_end) : request;
         LOG_INFO("HTTP Request: " + first_line); // Changed to INFO
+        LOG_INFO("Request starts with: [" + request.substr(0, std::min(size_t(20), request.length())) + "]");
 
         // Check for GET /stats
         if (request.find("GET /stats") == 0) {
@@ -166,8 +169,10 @@ void run_http_server(int port) {
             send(new_socket, response.c_str(), response.length(), 0);
         } 
         // Check for POST (JSON-RPC)
-        else if (request.find("POST") == 0) {
+        else if (request.find("POST /") == 0) {
+             LOG_INFO("Matched POST request");
              std::string body = (body_start != std::string::npos && body_start < request.length()) ? request.substr(body_start) : "";
+             LOG_INFO("Body length: " + std::to_string(body.length()));
 
              if (!body.empty()) {
                  try {
